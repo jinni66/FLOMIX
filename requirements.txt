@@ -1,0 +1,11 @@
+numpy
+pandas
+scipy
+scikit-learn
+joblib
+scapy
+torch>=2.0
+xgboost
+tqdm
+six
+packaging
