@@ -50,10 +50,12 @@ def route_worker(package_path,incoming,experts,results,ready,log,batch_size=1,ba
             packets=int(package['prefix_packets'])
             if package['features']!=feature_names(packets):raise ValueError('Unsupported router feature schema')
             torch.set_num_threads(1)
-            model=CorrectnessMLP(len(package['features']),package['hidden'],5,package['dropout'])
+            model=CorrectnessMLP(len(package['features']),package['hidden'],len(package['model_order']),package['dropout'])
             model.load_state_dict(package['correctness_state_dict']);model.eval()
             with torch.no_grad():model(torch.zeros((batch_size,len(package['features'])),dtype=torch.float32))
             order=package['model_order'];count=0
+            if set(order) != set(experts) or guard_model not in experts:
+                raise ValueError('Router output heads and deployed expert queues differ')
             ready.put(dict(type='ready',worker='router',pid=os.getpid()))
         except BaseException:
             ready.put(dict(type='fatal',worker='router',error=traceback.format_exc()));return

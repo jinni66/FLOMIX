@@ -24,13 +24,18 @@ PUBLIC_COLUMNS=['Dataset','Method','Flows','Coverage','Accuracy','Macro_F1','Mak
     'CNN_Assigned_Flows','ETBERT_Assigned_Flows']
 
 def write_csv(path,rows,public=False):
-    keys=PUBLIC_COLUMNS if public else list(dict.fromkeys(k for r in rows for k in r))
+    keys=list(PUBLIC_COLUMNS) if public else list(dict.fromkeys(k for r in rows for k in r))
     if public and any(r.get('Method')=='MLP_async_pcap' for r in rows):
         keys=keys+['Completed_Flows','Throughput_flows_per_s','Mean_TTD_ms','P50_TTD_ms','P95_TTD_ms','Run_Status']
     if public and any(r.get('Method')=='MLP_packet_paced_replay' for r in rows):
         keys=keys+['Partition','Completed_Flows','Offered_Flows_Per_s','Throughput_flows_per_s',
                    'Mean_TTD_ms','P50_TTD_ms','P95_TTD_ms','Within_16ms_Rate',
                    'Scheduled_Collection_Within_16ms_Rate','Run_Status']
+    if public:
+        for row in rows:
+            for key in row:
+                if key.endswith(('_Branch_Time_s', '_Assigned_Flows')) and key not in keys:
+                    keys.append(key)
     with Path(path).open('w',newline='',encoding='utf-8-sig') as f:
         w=csv.DictWriter(f,fieldnames=keys,extrasaction='ignore');w.writeheader()
         if public:w.writerows(dict(r,Method=r.get('Method','MLP')) for r in rows)
@@ -95,6 +100,17 @@ def run_one(a,dataset):
     output=a.output_root.resolve()/a.run_tag/dataset
     manifest=(a.manifest.resolve() if a.manifest else ROOT/'data/splits'/dataset/'router_development_manifest_valid.csv')
     router,reference,_=paths(a.source_batch.resolve()/dataset)
+    import joblib
+    from classifier_extender.registry import load_registry, BUILTINS
+    from classifier_extender.worker import serve as extension_worker
+    package = joblib.load(router)
+    order = package['model_order']
+    registered = {item['name']:item for item in load_registry(dataset)['models']}
+    extensions = package.get('extension_models', [])
+    if order != [*BUILTINS, *(item['name'] for item in extensions)]:
+        raise ValueError('Unsupported or inconsistent deployed classifier order')
+    if any(registered.get(item['name']) != item for item in extensions):
+        raise ValueError('Deployed router and classifier registry differ; rebuild the router')
     guard_packets = getattr(a, 'guard_packets', 200)
     guard_model = getattr(a, 'guard_model', 'ETBERT')
     if a.partition!='final_test':
@@ -125,7 +141,7 @@ def run_one(a,dataset):
         flows_per_second=a.flows_per_second,replay_seconds=a.replay_seconds,drain_timeout_s=a.drain_timeout_s,
         max_flows=a.max_flows,cnn_gpu=a.cnn_gpu,etbert_gpu=a.etbert_gpu,replica_gpu=a.replica_gpu,
         etbert_instances=instances,feature_workers=a.feature_workers,etbert_root=str(a.etbert_root.resolve()),
-        protocol='async_pcap_submission_v1' if file_mode else 'packet_paced_known_boundary_v1',
+        model_order=order, extension_models=extensions, protocol='async_pcap_submission_v1' if file_mode else 'packet_paced_known_boundary_v1',
         precision='FP32',expert_batch_size=a.etbert_max_batch,
         timestamp_policy=a.timestamp_policy,stage_timing='active_interval_union_v1',
         require_full_test=a.require_full_test,router_batch_size=a.router_batch_size,
@@ -205,6 +221,8 @@ def run_one(a,dataset):
     incoming=AdaptiveReadyQueue(context,a.feature_workers,min_workers) if a.resource_scheduler else context.Queue()
     results=context.Queue();ready=context.Queue()
     experts={name:[context.Queue()] for name in ('DT','RF','XGB')}
+    for spec in extensions:
+        experts[spec['name']] = [context.Queue()]
     cnn_queue=ExpertQueue(context,a.cnn_instances) if a.resource_scheduler else context.Queue()
     experts['CNN']=[cnn_queue]*a.cnn_instances
     gpu_slots=context.BoundedSemaphore(gpu_budget) if a.resource_scheduler else None
@@ -245,6 +263,11 @@ def run_one(a,dataset):
     try:
         for name,queues in experts.items():
             for i,q in enumerate(queues):
+                if name not in BUILTINS:
+                    spec = next(item for item in extensions if item['name'] == name)
+                    process = context.Process(target=extension_worker, args=(spec,dataset,q,results,ready), name=name+'_0')
+                    process.start();processes.append(process)
+                    continue
                 gpu=etbert_gpus[i] if name=='ETBERT' else a.cnn_gpu
                 process=context.Process(target=expert_worker,args=(name,i,dataset,gpu,str(a.etbert_root.resolve()),
                     q,results,ready,str(output/'logs'/(name+'_'+str(i)+'.log')),
