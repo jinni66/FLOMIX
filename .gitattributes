@@ -1,0 +1,5 @@
+system/models/**/cnn_best.pt filter=lfs diff=lfs merge=lfs -text
+system/models/**/dt.pkl filter=lfs diff=lfs merge=lfs -text
+system/models/**/finetuned_model.bin filter=lfs diff=lfs merge=lfs -text
+system/models/**/rf_best.pkl filter=lfs diff=lfs merge=lfs -text
+system/models/**/xgb_best.pkl filter=lfs diff=lfs merge=lfs -text
