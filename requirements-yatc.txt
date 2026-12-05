@@ -1,0 +1,3 @@
+-r requirements.txt
+timm==0.3.2
+torchvision
